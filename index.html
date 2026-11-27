@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Property Intelligence</title>
+<title>Newton/Brookline MA · Property Intelligence</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@300;400;500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
 <style>
@@ -364,6 +364,19 @@
   }
   .badge-new { background: var(--accent3); }
   .badge-changed { background: var(--accent); }
+  .badge-removed { background: var(--muted); }
+
+  /* properties missing vs. the previous run (shown via "Show removed") */
+  tbody tr.removed td { color: var(--muted); background: repeating-linear-gradient(135deg, transparent 0 8px, rgba(122,116,105,0.05) 8px 16px); }
+  tbody tr.removed td.addr .addr-text { text-decoration: line-through; text-decoration-color: rgba(122,116,105,0.6); }
+  .removed-note { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-left: 6px; font-weight: 400; }
+  .removed-toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 11px; color: var(--ink); cursor: pointer; user-select: none;
+  }
+  .removed-toggle input { accent-color: var(--accent); cursor: pointer; }
+  .removed-toggle.disabled { color: var(--muted); cursor: default; }
+  .removed-toggle.disabled input { cursor: default; }
   .comment-icon { margin-right: 6px; font-size: 12px; vertical-align: middle; }
   .price-delta { font-size: 10px; font-family: var(--mono); margin-left: 6px; }
   .price-delta.up { color: #b03a2e; }
@@ -474,6 +487,7 @@
     filter: drop-shadow(0 0 6px rgba(184,92,42,0.5));
   }
   .dot.dimmed { opacity: 0.2; }
+  .dot.removed { fill-opacity: 0.3; stroke: var(--muted); stroke-dasharray: 3,2; }
 
   /* tooltip */
   #tooltip {
@@ -568,8 +582,8 @@
 <body>
 
 <header>
-  <div class="logo">Real Estate <span>Market Intelligence</span></div>
-  <div class="subtitle">Zillow</div>
+  <div class="logo">Newton/Brookline <span>Properties</span></div>
+  <div class="subtitle">Zillow · Market Intelligence</div>
   <div class="header-right">
     <span id="prop-count"></span>
     <a id="edit-searches-link" href="zillow-searches.html" target="_blank" rel="noopener">✎ Edit searches</a>
@@ -594,6 +608,11 @@
   <span class="filter-sep"></span>
   <span class="filter-label">Update Date</span>
   <select id="update-date-select" onchange="applyFilters()"></select>
+  <span class="filter-sep"></span>
+  <label class="removed-toggle" id="removed-toggle" title="Properties from each selected search's previous run that are missing from the selected date">
+    <input type="checkbox" id="show-removed" onchange="applyFilters()">
+    <span id="removed-label">Show removed</span>
+  </label>
   <span id="firebase-status"></span>
 </div>
 
@@ -788,6 +807,8 @@ function prepareData(raw) {
       changeStatus: d.changeStatus || null,
       priceChange: d.priceChange ?? null,
       comment: d.comment || '',
+      removed: !!d.removed,          // missing vs. the previous run (added by applyFilters)
+      lastSeen: d.lastSeen || null,  // that previous run's date
       noteKey: noteKeyFor(d.hdpUrl, addr, city),
     };
   }).filter(d => d.price > 0);
@@ -873,7 +894,9 @@ function initDashboard(raw) {
   allData.forEach(d => { d.note = notesMap[d.noteKey] || ''; });
   document.getElementById('upload-screen').style.display = 'none';
   document.getElementById('dashboard').style.display = 'block';
-  document.getElementById('prop-count').textContent = allData.length + ' listings';
+  const nRemoved = allData.filter(d => d.removed).length;
+  document.getElementById('prop-count').textContent =
+    (allData.length - nRemoved) + ' listings' + (nRemoved ? ` · ${nRemoved} removed` : '');
 
   renderStats();
   renderTable();
@@ -882,9 +905,11 @@ function initDashboard(raw) {
 }
 
 // ── STATS ──────────────────────────────────────────────────────────
+window.allDataActive = () => allData.filter(d => !d.removed);
 function renderStats() {
   // mean of the non-empty values; null when there are none (no ÷0 / NaN)
   const avg = arr => arr.length ? arr.reduce((a,b) => a+b, 0) / arr.length : null;
+  const allData = window.allDataActive(); // removed properties are excluded from stats
   const prices = allData.map(d => d.price).filter(Boolean);
   const avgPrice = avg(prices);
   const medPrice = prices.length ? [...prices].sort((a,b)=>a-b)[Math.floor(prices.length/2)] : null;
@@ -927,6 +952,7 @@ const COMMENT_ICONS = {
 };
 
 function statusBadgeHtml(d) {
+  if (d.removed) return `<span class="badge badge-removed" title="In the previous run (${d.lastSeen}) but not this one">Removed</span>`;
   const icon = COMMENT_ICONS[d.comment];
   return icon ? `<span class="comment-icon" title="${d.comment}">${icon}</span>` : '';
 }
@@ -953,8 +979,8 @@ function renderTable() {
 
   const tbody = document.getElementById('table-body');
   tbody.innerHTML = sorted.map(d => `
-    <tr data-id="${d.id}" class="${highlighted === d.id ? 'highlighted' : ''}">
-      <td class="addr">${statusBadgeHtml(d)}${escapeHtml(d.address)}${showSearchTags ? d.searches.map(s => `<span class="search-tag" title="${escapeHtml(searchName(s))}">#${s}</span>`).join('') : ''}</td>
+    <tr data-id="${d.id}" class="${highlighted === d.id ? 'highlighted' : ''}${d.removed ? ' removed' : ''}">
+      <td class="addr">${statusBadgeHtml(d)}<span class="addr-text">${escapeHtml(d.address)}</span>${d.removed ? `<span class="removed-note">last seen ${d.lastSeen}</span>` : ''}${showSearchTags ? d.searches.map(s => `<span class="search-tag" title="${escapeHtml(searchName(s))}">#${s}</span>`).join('') : ''}</td>
       <td>${d.city}</td>
       <td>${d.homeType}</td>
       <td class="num">${priceCellHtml(d)}</td>
@@ -1026,13 +1052,14 @@ function scrollToRow(id) {
 
 // ── SCATTER ────────────────────────────────────────────────────────
 let scatterSvg;
-const colorScale = d3.scaleSequential(d3.interpolateRdYlGn);
+const colorScale = d3.scaleSequential(d3.interpolateRdYlGn).clamp(true);
 
 // Domain of the active metric across the listings that have it. Shared by
 // the scatter and the map so a property's dot and map circle match.
 function metricExtent() {
   const m = X_MODES[xMode];
-  const vals = allData.filter(m.has).map(m.metric).filter(v => v != null && isFinite(v));
+  // removed properties are left out so toggling them doesn't recolor everything
+  const vals = allData.filter(d => !d.removed && m.has(d)).map(m.metric).filter(v => v != null && isFinite(v));
   if (!vals.length) return [0, 1];
   const ext = d3.extent(vals);
   return ext[0] === ext[1] ? [ext[0] * 0.9, ext[1] * 1.1 || 1] : ext;
@@ -1158,7 +1185,7 @@ function renderScatter() {
   const dotsG = g.append('g').attr('class', 'dots-layer').attr('clip-path', 'url(#scatter-clip)');
 
   dotsG.selectAll('.dot').data(data).enter().append('circle')
-    .attr('class','dot')
+    .attr('class', d => 'dot' + (d.removed ? ' removed' : ''))
     .attr('data-id', d => d.id)
     .attr('cx', d => xScale(m.x(d)))
     .attr('cy', d => yScale(d.price))
@@ -1249,13 +1276,15 @@ function renderMap() {
 
   withCoords.forEach(d => {
     const isFlagged = d.changeStatus === 'new' || d.changeStatus === 'changed';
-    const strokeColor = isFlagged ? '#f0c040' : '#f5f2eb'; // highlight-gold ring for new/changed
-    const baseWeight = isFlagged ? 3 : 1.5;
+    // removed: faded fill + dashed grey ring; new/changed: gold ring
+    const strokeColor = d.removed ? '#7a7469' : isFlagged ? '#f0c040' : '#f5f2eb';
+    const baseWeight = d.removed ? 2 : isFlagged ? 3 : 1.5;
     const circle = L.circleMarker([d.latitude, d.longitude], {
       radius: 6,
-      fillOpacity: 0.78,
+      fillOpacity: d.removed ? 0.3 : 0.78,
       color: strokeColor,
       weight: baseWeight,
+      dashArray: d.removed ? '4 3' : null,
       className: 'map-circle'
     }).addTo(leafletMap);
 
@@ -1264,7 +1293,9 @@ function renderMap() {
     circle._strokeColor = strokeColor;
     circle._baseWeight = baseWeight;
 
-    const badgeLine = d.changeStatus === 'new'
+    const badgeLine = d.removed
+      ? `<div><span class="badge badge-removed">Removed</span> last seen ${d.lastSeen}</div>`
+      : d.changeStatus === 'new'
       ? `<div><span class="badge badge-new">New</span></div>`
       : d.changeStatus === 'changed'
         ? `<div><span class="badge badge-changed">Updated</span>${d.priceChange ? ` <span class="price-delta ${d.priceChange > 0 ? 'up' : 'down'}">${d.priceChange > 0 ? '▲' : '▼'} $${fmt_money(Math.abs(d.priceChange))}</span>` : ''}</div>`
@@ -1357,7 +1388,7 @@ function setHighlight(id, sticky = false) {
 // ── TOOLTIP ────────────────────────────────────────────────────────
 const tooltip = document.getElementById('tooltip');
 function showTooltip(event, d) {
-  tooltip.innerHTML = `<strong>${escapeHtml(d.address)}</strong>
+  tooltip.innerHTML = `<strong>${escapeHtml(d.address)}</strong>${d.removed ? `<span style="color:#d4cfc3">REMOVED · last seen ${d.lastSeen}</span><br>` : ''}
 Price: $${fmt_money(d.price)}<br>
 Lot: ${d.lotAcres > 0 ? d.lotAcres.toFixed(3) + ' ac · ' + Math.round(d.lotSqFt).toLocaleString() + ' sqft' : '—'}<br>
 Lot/Price: ${d.lotPerPriceMperAcre != null ? d.lotPerPriceMperAcre.toFixed(3)+' ac/$M' : '—'}<br>
@@ -1590,6 +1621,54 @@ function syncUrl() {
   history.replaceState(null, '', url);
 }
 
+// ── REMOVED (missing vs. previous run) ──
+// Mirrors findRemovedListings() in zillow.js. For each selected search that
+// has records on the selected date: its previous run = the latest earlier
+// date with records tagged for it; anything in that run whose address
+// isn't in the selected date (for that search, or already on screen) is
+// "removed". A search that didn't run on the selected date is skipped, so
+// its whole previous run doesn't show up as removed.
+function addrKey(r) {
+  return `${(r.streetAddress ?? '').trim().toLowerCase()}|${(r.city ?? '').trim().toLowerCase()}`;
+}
+
+function computeRemoved(bySearch, date) {
+  if (date === '__all__') return { removed: [], prevDates: [], comparable: false };
+  const shownKeys = new Set(bySearch.filter(r => r.updateDate === date).map(addrKey));
+  const out = new Map();
+  const prevDates = new Set();
+  for (const s of selectedSearches) {
+    const tagged = bySearch.filter(r => searchTagsOf(r).includes(s));
+    const curKeys = new Set(tagged.filter(r => r.updateDate === date).map(addrKey));
+    if (!curKeys.size) continue;
+    const prev = tagged.map(r => r.updateDate).filter(d => d && d < date).sort().pop();
+    if (!prev) continue;
+    prevDates.add(prev);
+    tagged.filter(r => r.updateDate === prev).forEach(r => {
+      const k = addrKey(r);
+      if (curKeys.has(k) || shownKeys.has(k) || out.has(k)) return;
+      out.set(k, { ...r, removed: true, lastSeen: prev });
+    });
+  }
+  return { removed: [...out.values()], prevDates: [...prevDates].sort(), comparable: prevDates.size > 0 };
+}
+
+function updateRemovedToggle(info, date) {
+  const wrap = document.getElementById('removed-toggle');
+  const box = document.getElementById('show-removed');
+  const label = document.getElementById('removed-label');
+  let text, enabled = true;
+  if (date === '__all__') { text = 'Removed: pick a single date'; enabled = false; }
+  else if (!info.comparable) { text = 'Removed: no earlier run to compare'; enabled = false; }
+  else {
+    const since = info.prevDates.length === 1 ? info.prevDates[0] : info.prevDates.join(' / ');
+    text = `Show removed since ${since} (${info.removed.length})`;
+  }
+  label.textContent = text;
+  box.disabled = !enabled;
+  wrap.classList.toggle('disabled', !enabled);
+}
+
 // Search selection first (it decides which dates exist), then date.
 window.applyFilters = function applyFilters(opts = {}) {
   const select = document.getElementById('update-date-select');
@@ -1602,7 +1681,10 @@ window.applyFilters = function applyFilters(opts = {}) {
     ? bySearch
     : bySearch.filter(r => r.updateDate === selected);
   window.setShowSearchTags(selectedSearches.size > 1);
-  initDashboard(filtered);
+  const removedInfo = computeRemoved(bySearch, selected);
+  updateRemovedToggle(removedInfo, selected);
+  const showRemoved = document.getElementById('show-removed').checked && removedInfo.comparable;
+  initDashboard(showRemoved ? filtered.concat(removedInfo.removed) : filtered);
   renderSearchChips();
   syncUrl();
   document.getElementById('filter-bar').classList.add('visible');
