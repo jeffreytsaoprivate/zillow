@@ -459,6 +459,9 @@
     opacity: 0.9;
   }
   .reset-zoom-btn:hover { border-color: var(--accent); color: var(--accent); opacity: 1; }
+  .axis-hit { cursor: pointer; }
+  .axis-hit:hover { fill: rgba(42,107,138,0.07); }
+  .axis-toggle { pointer-events: none; }
   .axis-label {
     font-family: var(--mono);
     font-size: 10px;
@@ -754,6 +757,11 @@ const VIZ_MODES = {
   '4': { y: 'price',  x: 'sqftPerM', color: 'sqft',  label: '$M vs Sq ft/$M · color: sq ft' },
 };
 if (!VIZ_MODES[vizMode]) vizMode = '1';
+
+// Log/linear per chart axis — click an axis to toggle. Kept across settings
+// and remembered in this browser.
+let axisLog = { x: false, y: false };
+try { Object.assign(axisLog, JSON.parse(localStorage.getItem('zillowAxisLog') || '{}')); } catch (e) {}
 const NO_DATA_FILL = '#b8b2a6';
 
 window.resetScatterZoom = function resetScatterZoom() {
@@ -1119,7 +1127,7 @@ function updateModeLabels() {
   const m = curMode(), fx = FIELDS[m.x], fy = FIELDS[m.y], fc = FIELDS[m.color];
   document.getElementById('scatter-title').textContent = `${fy.label} vs ${fx.label}`;
   document.getElementById('scatter-note').textContent =
-    `Color = ${fc.short} (red low · yellow median · green high) · size = price · scroll to zoom, drag to pan`;
+    `Color = ${fc.short} (red low · yellow median · green high) · size = price · click an axis for log scale · scroll to zoom, drag to pan`;
   document.getElementById('map-note').textContent = `Color = ${fc.short} · size = price · click for details`;
   document.getElementById('legend-color-field').textContent = fc.short;
   document.getElementById('legend-color-range').textContent = colorStats
@@ -1130,6 +1138,32 @@ function updateModeLabels() {
   const sel = document.getElementById('viz-mode');
   if (sel && sel.value !== vizMode) sel.value = vizMode;
 }
+
+// Linear axes start at 0; log axes can't, so they span the data with a
+// little padding. Every plotted value is > 0 (fields return null instead
+// of 0), so log is always safe.
+function makeAxisScale(isLog, values, range) {
+  const lo = d3.min(values), hi = d3.max(values);
+  if (!isLog) return d3.scaleLinear().domain([0, hi * 1.08]).range(range);
+  const pad = 1.15;
+  const [a, b] = lo === hi ? [lo / 2, hi * 2] : [lo / pad, hi * pad];
+  return d3.scaleLog().domain([a, b]).range(range);
+}
+
+// On a log axis d3 offers ticks at 1,2,3…9 × each power of ten; label only
+// the ones its own formatter would keep, so labels don't pile up.
+function axisTickFormat(scale, isLog, fmt) {
+  if (!isLog) return fmt;
+  const keep = scale.tickFormat(6);
+  return d => keep(d) ? fmt(d) : '';
+}
+
+window.toggleAxisLog = function toggleAxisLog(axis) {
+  axisLog[axis] = !axisLog[axis];
+  try { localStorage.setItem('zillowAxisLog', JSON.stringify(axisLog)); } catch (e) {}
+  hideTooltip();
+  renderScatter();
+};
 
 function renderScatter() {
   const m = curMode(), fx = FIELDS[m.x], fy = FIELDS[m.y], fc = FIELDS[m.color];
@@ -1163,12 +1197,8 @@ function renderScatter() {
     return;
   }
 
-  const xScale = d3.scaleLinear()
-    .domain([0, d3.max(data, fx.get) * 1.08])
-    .range([0, iW]);
-  const yScale = d3.scaleLinear()
-    .domain([0, d3.max(data, fy.get) * 1.08])
-    .range([iH, 0]);
+  const xScale = makeAxisScale(axisLog.x, data.map(fx.get), [0, iW]);
+  const yScale = makeAxisScale(axisLog.y, data.map(fy.get), [iH, 0]);
 
   // clip so zoomed/panned dots never spill outside the plot area
   svg.append('defs').append('clipPath')
@@ -1196,22 +1226,34 @@ function renderScatter() {
   gridX.select('.domain').remove();
 
   // axes
-  const xAxis = g.append('g').attr('transform',`translate(0,${iH})`)
-    .call(d3.axisBottom(xScale).ticks(6).tickFormat(fx.tick));
-  const yAxis = g.append('g')
-    .call(d3.axisLeft(yScale).ticks(6).tickFormat(fy.tick));
+  const xAxisFor = sc => d3.axisBottom(sc).ticks(6).tickFormat(axisTickFormat(sc, axisLog.x, fx.tick));
+  const yAxisFor = sc => d3.axisLeft(sc).ticks(6).tickFormat(axisTickFormat(sc, axisLog.y, fy.tick));
+  const xAxis = g.append('g').attr('transform',`translate(0,${iH})`).call(xAxisFor(xScale));
+  const yAxis = g.append('g').call(yAxisFor(yScale));
 
-  // axis labels
-  g.append('text').attr('class','axis-label')
+  // axis labels (say which scale is active)
+  const scaleTag = isLog => isLog ? '  · log' : '';
+  g.append('text').attr('class','axis-label axis-toggle')
     .attr('x', iW/2).attr('y', iH+46).attr('text-anchor','middle')
-    .text(fx.label);
-  g.append('text').attr('class','axis-label')
+    .text(fx.label + scaleTag(axisLog.x));
+  g.append('text').attr('class','axis-label axis-toggle')
     .attr('transform','rotate(-90)')
     .attr('x', -iH/2).attr('y', -54).attr('text-anchor','middle')
-    .text(fy.label);
+    .text(fy.label + scaleTag(axisLog.y));
+
+  // click targets covering each axis (ticks + title): toggle log/linear
+  const hit = (axis, attrs) => {
+    const r = g.append('rect').attr('class', 'axis-hit').attr('fill', 'transparent');
+    Object.entries(attrs).forEach(([k, v]) => r.attr(k, v));
+    r.on('click', () => toggleAxisLog(axis))
+     .append('title').text(`Click to switch the ${axis === 'x' ? 'horizontal' : 'vertical'} axis to ${axisLog[axis] ? 'linear' : 'log'} scale`);
+  };
+  hit('x', { x: 0, y: iH + 1, width: iW, height: M.bottom - 6 });
+  hit('y', { x: -M.left + 4, y: 0, width: M.left - 5, height: iH });
   if (hidden > 0) {
-    g.append('text').attr('class','axis-label')
-      .attr('x', 0).attr('y', -12).attr('font-size', 9)
+    // bottom-left corner, clear of the color bar and the Reset button
+    svg.append('text').attr('class','axis-label')
+      .attr('x', 6).attr('y', H - 6).attr('font-size', 9)
       .text(`${hidden} listing${hidden > 1 ? 's' : ''} without ${missingWhat} not shown`);
   }
 
@@ -1264,8 +1306,8 @@ function renderScatter() {
       gridX.call(d3.axisBottom(zx).tickSize(-iH).tickFormat(''));
       gridX.select('.domain').remove();
 
-      xAxis.call(d3.axisBottom(zx).ticks(6).tickFormat(fx.tick));
-      yAxis.call(d3.axisLeft(zy).ticks(6).tickFormat(fy.tick));
+      xAxis.call(xAxisFor(zx));
+      yAxis.call(yAxisFor(zy));
 
       dotsG.selectAll('.dot')
         .attr('cx', d => zx(fx.get(d)))
