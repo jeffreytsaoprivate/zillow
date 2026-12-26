@@ -302,7 +302,7 @@
   /* ── TABLE ── */
   .table-wrap {
     overflow-x: auto;
-    max-height: 320px;
+    max-height: 460px;
     overflow-y: auto;
     border-bottom: 2px solid var(--ink);
   }
@@ -331,17 +331,15 @@
   thead th.num { text-align: right; }
   thead th .sort-arrow { margin-left: 4px; opacity: 0.5; }
   thead th.sorted .sort-arrow { opacity: 1; color: var(--highlight); }
+  /* each listing = a data row + a note row right under it, styled as one unit */
   tbody tr {
-    border-bottom: 1px solid var(--rule);
     cursor: pointer;
     transition: background 0.1s;
   }
-  tbody tr:hover { background: var(--cream); }
-  tbody tr.highlighted {
-    background: var(--highlight-bg) !important;
-    outline: 2px solid var(--highlight-ring);
-    outline-offset: -2px;
-  }
+  tbody tr.note-row { border-bottom: 1px solid var(--rule); }
+  tbody tr.hover { background: var(--cream); }
+  tbody tr.highlighted { background: var(--highlight-bg) !important; }
+  tbody tr.highlighted > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   tbody td {
     padding: 8px 14px;
     font-family: var(--sans);
@@ -394,21 +392,23 @@
   tbody td a:hover { text-decoration: underline; }
 
   /* ── NOTES ── */
-  tbody td.notes-cell { white-space: normal; min-width: 240px; padding: 4px 10px; }
-  .note-wrap { position: relative; }
+  tbody tr.note-row td.notes-cell { white-space: normal; padding: 0 14px 6px 6px; } /* textarea's own 8px padding lines its text up with the address */
+  .note-wrap { position: relative; max-width: 640px; }
   .note-input {
     width: 100%;
-    min-height: 28px;
+    min-height: 24px;
     resize: vertical;
     font-family: var(--sans);
     font-size: 12px;
     line-height: 1.4;
-    padding: 4px 8px;
+    padding: 3px 8px;
     border: 1px solid var(--rule);
     background: var(--paper);
     color: var(--ink);
     cursor: text;
   }
+  .note-input:not(.has-note):not(:focus) { border-color: transparent; background: transparent; color: var(--muted); resize: none; }
+  tbody tr.hover .note-input:not(.has-note):not(:focus), tbody tr.highlighted .note-input:not(.has-note):not(:focus) { border-color: var(--rule); }
   .note-input:focus { outline: none; border-color: var(--accent2); background: #fff; }
   .note-input.has-note { border-color: var(--accent3); background: rgba(61,122,79,0.06); }
   .note-status {
@@ -644,7 +644,6 @@
             <th class="num" data-col="bedrooms">Beds <span class="sort-arrow">↕</span></th>
             <th class="num" data-col="bathrooms">Baths <span class="sort-arrow">↕</span></th>
             <th>Link</th>
-            <th data-col="note">Notes <span class="sort-arrow">↕</span></th>
           </tr>
         </thead>
         <tbody id="table-body"></tbody>
@@ -998,6 +997,14 @@ function priceCellHtml(d) {
   return base;
 }
 
+const TABLE_COLS = 12; // columns in the listing table (the note row spans all of them)
+
+// Grow a note box to fit its text (one line when empty).
+function fitNote(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = Math.max(24, ta.scrollHeight + 2) + 'px';
+}
+
 function renderTable() {
   const sorted = [...allData].sort((a,b) => {
     const va = a[sortCol], vb = b[sortCol];
@@ -1023,19 +1030,22 @@ function renderTable() {
       <td class="num">${d.bedrooms ?? '—'}</td>
       <td class="num">${d.bathrooms ?? '—'}</td>
       <td>${d.hdpUrl ? `<a href="${d.hdpUrl}" target="_blank" rel="noopener">Zillow ↗</a>` : '—'}</td>
-      <td class="notes-cell">
+    </tr>
+    <tr data-id="${d.id}" class="note-row${highlighted === d.id ? ' highlighted' : ''}${d.removed ? ' removed' : ''}">
+      <td class="notes-cell" colspan="${TABLE_COLS}">
         <div class="note-wrap">
           <textarea class="note-input${d.note ? ' has-note' : ''}" rows="1" data-id="${d.id}"
-            placeholder="Add a note…">${escapeHtml(d.note)}</textarea>
+            placeholder="✎ Add a note…">${escapeHtml(d.note)}</textarea>
           <span class="note-status" data-key="${d.noteKey}"></span>
         </div>
       </td>
     </tr>`).join('');
 
   // row events
+  const pairOf = id => tbody.querySelectorAll(`tr[data-id="${id}"]`);
   tbody.querySelectorAll('tr').forEach(tr => {
-    tr.addEventListener('mouseenter', () => setHighlight(+tr.dataset.id));
-    tr.addEventListener('mouseleave', () => setHighlight(null));
+    tr.addEventListener('mouseenter', () => { pairOf(tr.dataset.id).forEach(r => r.classList.add('hover')); setHighlight(+tr.dataset.id); });
+    tr.addEventListener('mouseleave', () => { pairOf(tr.dataset.id).forEach(r => r.classList.remove('hover')); setHighlight(null); });
     tr.addEventListener('click', () => setHighlight(+tr.dataset.id, true));
   });
 
@@ -1043,8 +1053,10 @@ function renderTable() {
   const byId = new Map(allData.map(d => [d.id, d]));
   tbody.querySelectorAll('.note-input').forEach(ta => {
     const d = byId.get(+ta.dataset.id);
+    fitNote(ta);
     ta.addEventListener('click', e => e.stopPropagation());
     ta.addEventListener('input', () => {
+      fitNote(ta);
       d.note = ta.value;
       ta.classList.toggle('has-note', !!ta.value.trim());
       queueNoteSave(d, ta.value);
